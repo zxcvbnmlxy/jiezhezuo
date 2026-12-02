@@ -2,10 +2,12 @@
 
 「接着做」是一个装配指导网页原型，结合图片说明书、三维拆装和视频教程。用户可以拍照并点选部位，查找对应的操作步骤和视频片段。
 
+[四人分工、交接与首版验收](docs/team-tasks.md)
+
 ## 协作方式
 
-1. 从 `main` 创建各自的功能分支，例如 `feat/photo-select`、`feat/model-explode` 或 `feat/video-search`。
-2. 提交修改后，向 `main` 发起 Pull Request，写明改动和验证结果。
-3. 由仓库维护者审核批准后合并。
+1. 在 GitHub 从最新的 `main` 创建功能分支，每个分支对应一项任务。
+2. 切到功能分支后按 `.` 打开 `github.dev`，在线编辑和提交。
+3. 向 `main` 发起 Pull Request，写明对应任务、改动和验证结果。组员的 PR 由组长批准后合并，组长的 PR 请另一位组员检查。
 
-在 GitHub 切到功能分支后，按 `.` 打开 `github.dev`，可以在浏览器里编辑和提交。需要运行代码或使用终端时，可使用 GitHub Codespaces 或本地开发环境。
+需要运行代码时，可用 GitHub Codespaces 的终端。需要 Blender 或额外算力时，使用相应的开发环境。本地开发只需初次 clone，后续在已有工作区同步 `main` 的更新。
