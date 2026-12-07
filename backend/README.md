@@ -1,0 +1,67 @@
+# 接着做后端联调
+
+在仓库根目录使用 Python 3.12 或 3.13 启动。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload --reload-dir backend
+```
+
+Linux 和 Codespaces 使用 `.venv/bin/python` 执行相同的模块命令。服务启动后，可在 [接口调试页](http://127.0.0.1:8000/docs) 上传照片。
+
+## 资料包及编号
+
+`GET /api/v1/tutorials/demo-assembly?video_version=v1` 返回组件、零件、步骤和片段。项目用 `tutorial_id` 区分教程，`video_version` 对应这一份视频的剪辑版本。每个片段引用一个步骤，每个步骤引用一个零件。一个零件可以对应安装、检查或拆卸的不同步骤。
+
+[样件资料包](demo_tutorial.json) 中，`part-inner-shaft` 是内轴，安装对应 `step-03`，检查缺口和拆出内轴各有独立步骤。视频时间为联调样例，`video_url` 和 `preview_url` 暂用 `null`。
+
+## 点选查询
+
+`POST /api/v1/clip-queries` 接收 `multipart/form-data`。
+
+- `photo` 是 JPEG、PNG 或 WebP，文件最多 10 MiB，解码尺寸不超过 3000 万像素。
+- `x` 和 `y` 是纠正朝向后照片上的归一化点位，范围均为 `0–1`。手机应按照片实际显示区域换算坐标。后端按 EXIF 统一朝向，把点位换算成像素坐标，再裁出边长为短边 35% 的正方形。
+- `tutorial_id` 传 `demo-assembly`，`video_version` 传 `v1`。
+- `intent` 可选，支持 `assemble`（装配）、`inspect`（检查）和 `disassemble`（拆卸）。`confirmed_step_id` 可选，传当前教程中最近确认完成的步骤。
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8000/api/v1/clip-queries -F "photo=@photo.jpg" -F "x=0.75" -F "y=0.5" -F "tutorial_id=demo-assembly" -F "video_version=v1" -F "intent=inspect"
+```
+
+响应中的 `selection` 包含校正后的宽高、零起点的像素点位和裁剪边界。裁剪边界的右边及下边为不含边界的终点。Android 可用这些数据核对显示点位与后端裁剪是否一致。
+
+`retrieval_mode` 当前为 `fixture`，`score` 为 `null`。例如选择检查会返回「检查内轴缺口」。选择装配并确认完成 `step-03` 后，「装合外壳」排在最前。候选处于待确认状态 `ambiguous`。视觉检索接入时可直接使用 `backend.photos.prepare_photo` 返回的校正整图和局部裁剪。
+
+上面的检查请求采用一张校正后为 640 × 480 的照片时，响应如下。
+
+```json
+{
+  "request_id": "8fdda396-ca50-48d8-9ec8-4f09cb0d90a9",
+  "tutorial_id": "demo-assembly",
+  "video_version": "v1",
+  "retrieval_mode": "fixture",
+  "status": "ambiguous",
+  "selection": {"width": 640, "height": 480, "point": [480, 240], "crop_box": [396, 156, 564, 324]},
+  "candidates": [
+    {
+      "step_id": "step-inspect-inner-shaft",
+      "part_id": "part-inner-shaft",
+      "clip_id": "clip-inspect-inner-shaft",
+      "action_name": "检查内轴缺口",
+      "preview_url": null,
+      "start_ms": 100000,
+      "end_ms": 106000,
+      "score": null
+    }
+  ]
+}
+```
+
+未知教程版本返回 `404`，不可识别的照片格式返回 `415`，超出图片尺寸或文件大小返回 `413`，无效点位或步骤 ID 返回 `422`。
+
+## 验证照片处理
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s backend/tests
+```
