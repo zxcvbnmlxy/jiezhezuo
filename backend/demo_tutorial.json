@@ -1,0 +1,22 @@
+{
+  "tutorial_id": "demo-assembly",
+  "component_id": "demo-double-layer",
+  "video_version": "v1",
+  "video_url": null,
+  "parts": [
+    {"part_id": "part-inner-shaft", "name": "内轴"},
+    {"part_id": "part-outer-shell", "name": "外壳"}
+  ],
+  "steps": [
+    {"step_id": "step-03", "part_id": "part-inner-shaft", "name": "安装内轴", "intent": "assemble"},
+    {"step_id": "step-10", "part_id": "part-outer-shell", "name": "装合外壳", "intent": "assemble"},
+    {"step_id": "step-inspect-inner-shaft", "part_id": "part-inner-shaft", "name": "检查内轴缺口", "intent": "inspect"},
+    {"step_id": "step-remove-inner-shaft", "part_id": "part-inner-shaft", "name": "拆出内轴", "intent": "disassemble"}
+  ],
+  "clips": [
+    {"clip_id": "clip-install-inner-shaft", "step_id": "step-03", "start_ms": 35000, "end_ms": 42000},
+    {"clip_id": "clip-fit-outer-shell", "step_id": "step-10", "start_ms": 90000, "end_ms": 98000},
+    {"clip_id": "clip-inspect-inner-shaft", "step_id": "step-inspect-inner-shaft", "start_ms": 100000, "end_ms": 106000},
+    {"clip_id": "clip-remove-inner-shaft", "step_id": "step-remove-inner-shaft", "start_ms": 109000, "end_ms": 115000}
+  ]
+}
