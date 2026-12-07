@@ -37,7 +37,7 @@ class ClipQueryResponse(BaseModel):
     tutorial_id: str
     video_version: str
     retrieval_mode: Literal["fixture"]
-    status: Literal["matched", "ambiguous", "need_retake"]
+    status: Literal["matched", "ambiguous", "need_retake", "completed"]
     selection: PhotoSelection
     candidates: list[ClipCandidate]
 
@@ -76,20 +76,20 @@ def query_clips(
     except (OSError, ValueError, SyntaxError) as exc:
         raise HTTPException(status_code=422, detail="照片无法解码，请重新选择") from exc
 
-    # 按资料包步骤顺序优先展示尚未完成的装配动作。
-    ordered_clips = tutorial.clips
-    if intent == "assemble" and confirmed_step_id is not None and steps[confirmed_step_id].intent == intent:
-        step_order = {step.step_id: index for index, step in enumerate(tutorial.steps)}
-        confirmed_index = step_order[confirmed_step_id]
-        ordered_clips = sorted(
-            tutorial.clips, key=lambda clip: step_order[clip.step_id] <= confirmed_index
-        )
+    completed_steps: set[str] = set()
+    assembly_completed = False
+    if intent == "assemble" and confirmed_step_id is not None:
+        assembly_steps = [step.step_id for step in tutorial.steps if step.intent == "assemble"]
+        if confirmed_step_id in assembly_steps:
+            confirmed_index = assembly_steps.index(confirmed_step_id)
+            completed_steps = set(assembly_steps[:confirmed_index + 1])
+            assembly_completed = confirmed_index == len(assembly_steps) - 1
 
     # 联调数据只体现步骤和操作目标，真实相似度由视觉索引提供。
     candidates = []
-    for clip in ordered_clips:
+    for clip in tutorial.clips:
         step = steps[clip.step_id]
-        if intent is not None and step.intent != intent:
+        if step.step_id in completed_steps or (intent is not None and step.intent != intent):
             continue
         candidates.append(
             ClipCandidate(
@@ -106,12 +106,18 @@ def query_clips(
         if len(candidates) == MAX_CANDIDATES:
             break
 
+    status: Literal["ambiguous", "need_retake", "completed"] = "need_retake"
+    if assembly_completed:
+        status = "completed"
+    elif candidates:
+        status = "ambiguous"
+
     return ClipQueryResponse(
         request_id=uuid4(),
         tutorial_id=tutorial_id,
         video_version=video_version,
         retrieval_mode="fixture",
-        status="ambiguous" if candidates else "need_retake",
+        status=status,
         selection=PhotoSelection(
             width=prepared.image.width,
             height=prepared.image.height,

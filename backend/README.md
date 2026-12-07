@@ -4,6 +4,8 @@
 
 在仓库根目录使用 Python 3.12 或 3.13 启动。
 
+在 VS Code 的「运行和调试」选择「接着做 · 启动联调后端」，按 `F5`。集成终端会显示服务日志。初次运行时先按下方命令创建虚拟环境并安装依赖。
+
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
@@ -11,6 +13,8 @@ python -m venv .venv
 ```
 
 Linux 和 Codespaces 使用 `.venv/bin/python` 执行相同的模块命令。服务启动后，可在 [接口调试页](http://127.0.0.1:8000/docs) 上传照片。
+
+Android 真机联调时，可用 USB 连接已开启调试的设备，在开发电脑执行 `adb reverse tcp:8000 tcp:8000`，然后将调试版 App 的接口地址设为 `http://127.0.0.1:8000`。这会把手机上的 8000 端口转发到开发电脑。正式环境使用团队部署的服务地址。[Android 官方说明](https://developer.android.com/develop/ui/views/layout/webapps/access-local-server#set-up-reverse-port-forwarding-with-adb)
 
 ## 资料包及编号
 
@@ -33,7 +37,9 @@ curl.exe -X POST http://127.0.0.1:8000/api/v1/clip-queries -F "photo=@photo.jpg"
 
 响应中的 `selection` 包含校正后的宽高、零起点的像素点位和裁剪边界。裁剪边界的右边及下边为不含边界的终点。Android 可用这些数据核对显示点位与后端裁剪是否一致。
 
-`retrieval_mode` 当前为 `fixture`，`score` 为 `null`。例如选择检查会返回「检查内轴缺口」。选择装配并确认完成 `step-03` 后，「装合外壳」排在最前。候选处于待确认状态 `ambiguous`。视觉检索接入时可直接使用 `backend.photos.prepare_photo` 返回的校正整图和局部裁剪。
+`retrieval_mode` 当前为 `fixture`，`score` 为 `null`。例如选择检查会返回「检查内轴缺口」。选择装配并确认完成 `step-03` 后，候选为「装合外壳」。资料包中的装配步骤按操作顺序排列，查询会排除已确认完成的步骤。确认最后一步 `step-10` 后返回 `status=completed` 和空候选列表，Android 可切到完成提示。检查、拆卸仍可按各自的目标查询。
+
+样例候选的状态为 `ambiguous`。视觉检索接入时可直接使用 `backend.photos.prepare_photo` 返回的校正整图和局部裁剪。
 
 上面的检查请求采用一张校正后为 640 × 480 的照片时，响应如下。
 
