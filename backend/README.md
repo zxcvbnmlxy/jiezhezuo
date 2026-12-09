@@ -78,6 +78,40 @@ curl.exe -X POST http://127.0.0.1:8000/api/v1/clip-queries -F "photo=@photo.jpg"
 
 索引版本不符、片段不在允许范围内或结果结构无效时返回 `502`。索引或推理服务暂不可用时，视觉模块抛出 `RetrievalUnavailable`，后端返回 `503`，客户端可以保留照片和点位后重试。默认的 VS Code 启动配置使用 `fixture` 模式，真实索引由视觉模块接入时加载。
 
+## 在本机运行 DINOv2
+
+在同一个终端里生成索引和启动服务。以下命令用独立虚拟环境跑 CPU 版。使用 GPU 时，先按 PyTorch 官方安装页安装对应版本的 CUDA 版 PyTorch，再将 `--device` 和 `JIEZHEZUO_VISUAL_DEVICE` 设为 `cuda`。[PyTorch 安装页](https://pytorch.org/get-started/locally/)
+
+```powershell
+python -m venv .codex-build/vision-venv
+$vision_py = '.\.codex-build\vision-venv\Scripts\python.exe'
+& $vision_py -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
+& $vision_py -m pip install -r backend/requirements.txt -r backend/requirements-vision.txt
+$env:HF_HOME = Join-Path (Get-Location).Path '.codex-build/huggingface'
+& $vision_py -m backend.build_visual_index .codex-build/references/manifest.json .codex-build/references/index.json --device cpu
+$env:JIEZHEZUO_VISUAL_INDEX = (Resolve-Path .codex-build/references/index.json).Path
+$env:JIEZHEZUO_VISUAL_DEVICE = 'cpu'
+& $vision_py -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+参考帧清单中的 `image` 使用相对于清单目录的路径，`x` 与 `y` 指照片方向校正后的目标零件点位。相同片段可在清单中出现多次。当前服务接受 `demo-assembly/v1` 及其资料包已有的 `clip_id`。
+
+```json
+{
+  "tutorial_id": "demo-assembly",
+  "video_version": "v1",
+  "index_version": "demo-v1",
+  "references": [
+    {"clip_id": "clip-install-inner-shaft", "image": "shaft.jpg", "x": 0.25, "y": 0.5},
+    {"clip_id": "clip-fit-outer-shell", "image": "shell.jpg", "x": 0.75, "y": 0.5}
+  ]
+}
+```
+
+首次建索引会下载指定版本的 [DINOv2 Small 权重](https://huggingface.co/facebook/dinov2-small)。服务启动时读取同一个本地缓存和索引，启动失败会在终端指出原因。索引记录教程版本、模型修订和预处理版本。相关配置改变后重新生成索引。已经确认完成的装配查询会直接返回 `completed`。其余请求中，若所选操作范围没有索引参考帧，服务返回 `503`。
+
+局部图为纯色时直接返回 `need_retake`。其余查询在一个批次中提取整图和局部图的 384 维特征，与预计算的参考帧特征比较。基线采用 65% 局部和 35% 整图余弦相似度，先按片段去重，再比较首条分数和前两条的分差。`0.55` 和 `0.06` 是目前的临时阈值，需要用真实样件的数据校准。
+
 ## 运行后端测试
 
 ```powershell

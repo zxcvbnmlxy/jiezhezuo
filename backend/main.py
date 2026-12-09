@@ -1,3 +1,6 @@
+from contextlib import asynccontextmanager
+from os import getenv
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -10,7 +13,23 @@ from backend.retrieval import ClipRetriever, RetrievalUnavailable, VisualQuery, 
 from backend.tutorial import Identifier, Intent, Tutorial, demo_tutorial
 
 
-app = FastAPI(title="接着做", version="0.1.0")
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    index_path = getenv("JIEZHEZUO_VISUAL_INDEX")
+    if index_path:
+        from backend.dinov2 import load_dinov2_retriever
+
+        application.state.clip_retriever = load_dinov2_retriever(
+            Path(index_path), demo_tutorial, getenv("JIEZHEZUO_VISUAL_DEVICE", "auto")
+        )
+    try:
+        yield
+    finally:
+        if index_path:
+            del application.state.clip_retriever
+
+
+app = FastAPI(title="接着做", version="0.1.0", lifespan=lifespan)
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_CANDIDATES = 3
 

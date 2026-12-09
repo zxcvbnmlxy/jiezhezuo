@@ -1,0 +1,92 @@
+import argparse
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from pydantic import BaseModel, Field
+
+from backend.dinov2 import (
+    MODEL_ID,
+    MODEL_REVISION,
+    PREPROCESSING_VERSION,
+    Dinov2Encoder,
+    IndexedFrame,
+    VisualIndex,
+)
+from backend.photos import prepare_photo
+from backend.tutorial import Identifier, demo_tutorial
+
+
+class ReferenceFrame(BaseModel):
+    clip_id: Identifier
+    image: str
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+
+
+class ReferenceManifest(BaseModel):
+    tutorial_id: Identifier
+    video_version: Identifier
+    index_version: Identifier
+    references: list[ReferenceFrame] = Field(min_length=1)
+
+
+def build_index(manifest_path: Path, destination: Path, device: str) -> VisualIndex:
+    manifest = ReferenceManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    if (manifest.tutorial_id, manifest.video_version) != (demo_tutorial.tutorial_id, demo_tutorial.video_version):
+        raise ValueError("参考帧清单与当前教程或视频版本不一致")
+    clip_ids = {clip.clip_id for clip in demo_tutorial.clips}
+    manifest_directory = manifest_path.resolve().parent
+    output_path = destination.resolve()
+    sources = []
+    if output_path == manifest_path.resolve():
+        raise ValueError("索引文件和参考帧清单须使用不同路径")
+    for reference in manifest.references:
+        source = (manifest_directory / reference.image).resolve()
+        if not source.is_relative_to(manifest_directory) or not source.is_file():
+            raise ValueError(f"找不到清单目录中的参考帧：{reference.image}")
+        if source == output_path:
+            raise ValueError("索引文件和参考帧须使用不同路径")
+        if reference.clip_id not in clip_ids:
+            raise ValueError(f"参考帧引用了不存在的片段：{reference.clip_id}")
+        sources.append(source)
+
+    encoder = Dinov2Encoder(device, allow_download=True)
+    frames = []
+    for reference, source in zip(manifest.references, sources, strict=True):
+        with source.open("rb") as image_file:
+            photo = prepare_photo(image_file, reference.x, reference.y)
+        whole, crop = encoder.encode(photo).tolist()
+        frames.append(IndexedFrame(clip_id=reference.clip_id, whole=whole, crop=crop))
+    index = VisualIndex(
+        format_version=1,
+        tutorial_id=manifest.tutorial_id,
+        video_version=manifest.video_version,
+        index_version=manifest.index_version,
+        model_id=MODEL_ID,
+        model_revision=MODEL_REVISION,
+        preprocessing_version=PREPROCESSING_VERSION,
+        frames=frames,
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_path.parent, delete=False) as file:
+        temporary_path = Path(file.name)
+    try:
+        temporary_path.write_text(index.model_dump_json(), encoding="utf-8")
+        temporary_path.replace(output_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    return index
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="用 DINOv2 为已标注参考帧生成片段索引")
+    parser.add_argument("manifest", type=Path, help="参考帧清单 JSON")
+    parser.add_argument("output", type=Path, help="生成的索引 JSON")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    args = parser.parse_args()
+    index = build_index(args.manifest, args.output, args.device)
+    print(f"已写入 {args.output}，索引 {index.index_version}，参考帧 {len(index.frames)} 张")
+
+
+if __name__ == "__main__":
+    main()
