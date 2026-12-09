@@ -68,7 +68,17 @@ curl.exe -X POST http://127.0.0.1:8000/api/v1/clip-queries -F "photo=@photo.jpg"
 
 未知教程版本返回 `404`，不可识别的照片格式返回 `415`，超出图片尺寸或文件大小返回 `413`，无效点位或步骤 ID 返回 `422`。
 
-## 验证照片处理
+## 视觉检索接入约定
+
+视觉模块加载匹配的索引后，在服务启动前将一个同步可调用对象注册为 `app.state.clip_retriever`。该对象接收 [`VisualQuery`](retrieval.py)，其中 `photo.image` 和 `photo.crop` 分别是已校正的 RGB 整图和局部图，`photo.point` 为整图上的像素点位。检索范围由 `tutorial_id`、`video_version`、`intent`、`confirmed_step_id` 和 `eligible_clip_ids` 给出，检索只在允许的片段 ID 内排名。
+
+视觉模块返回 `VisualResult`。其中 `tutorial_id` 和 `video_version` 填实际使用的索引对应的教程与视频版本，`matches` 每项包含 `clip_id` 和有限数值 `score`，分数越高越相关。置信阈值和分差由视觉模块按评测结果决定，返回 `matched`、`ambiguous` 或 `need_retake`。补拍时返回空列表，匹配和歧义时至少返回一项。
+
+后端按分数排序，同一个 `clip_id` 保留最高分，最多返回三项。零件、步骤和片段起止时间来自对应版本的教程资料包。配置检索模块后，Android 响应中的 `retrieval_mode` 为 `visual`。最后一步已确认时直接返回 `completed`。
+
+索引版本不符、片段不在允许范围内或结果结构无效时返回 `502`。索引或推理服务暂不可用时，视觉模块抛出 `RetrievalUnavailable`，后端返回 `503`，客户端可以保留照片和点位后重试。默认的 VS Code 启动配置使用 `fixture` 模式，真实索引由视觉模块接入时加载。
+
+## 运行后端测试
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s backend/tests

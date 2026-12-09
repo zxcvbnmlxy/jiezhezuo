@@ -1,11 +1,12 @@
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from backend.photos import PhotoTooLarge, prepare_photo
+from backend.retrieval import ClipRetriever, RetrievalUnavailable, VisualQuery, VisualStatus
 from backend.tutorial import Identifier, Intent, Tutorial, demo_tutorial
 
 
@@ -36,7 +37,7 @@ class ClipQueryResponse(BaseModel):
     request_id: UUID
     tutorial_id: str
     video_version: str
-    retrieval_mode: Literal["fixture"]
+    retrieval_mode: Literal["fixture", "visual"]
     status: Literal["matched", "ambiguous", "need_retake", "completed"]
     selection: PhotoSelection
     candidates: list[ClipCandidate]
@@ -49,7 +50,18 @@ def get_tutorial(tutorial_id: Identifier, video_version: Identifier) -> Tutorial
     return demo_tutorial
 
 
-@app.post("/api/v1/clip-queries", summary="处理照片点位并返回联调候选")
+def get_clip_retriever(request: Request) -> ClipRetriever | None:
+    return getattr(request.app.state, "clip_retriever", None)
+
+
+@app.post(
+    "/api/v1/clip-queries",
+    summary="处理照片点位并返回视频候选",
+    responses={
+        502: {"description": "检索结果无效或与当前教程不一致"},
+        503: {"description": "视觉检索暂不可用"},
+    },
+)
 def query_clips(
     photo: Annotated[UploadFile, File()],
     x: Annotated[float, Form(ge=0, le=1)],
@@ -58,6 +70,7 @@ def query_clips(
     video_version: Annotated[Identifier, Form()],
     intent: Annotated[Intent | None, Form()] = None,
     confirmed_step_id: Annotated[Identifier | None, Form()] = None,
+    retriever: Annotated[ClipRetriever | None, Depends(get_clip_retriever)] = None,
 ) -> ClipQueryResponse:
     tutorial = get_tutorial(tutorial_id, video_version)
     steps = {step.step_id: step for step in tutorial.steps}
@@ -85,12 +98,48 @@ def query_clips(
             completed_steps = set(assembly_steps[:confirmed_index + 1])
             assembly_completed = confirmed_index == len(assembly_steps) - 1
 
-    # 联调数据只体现步骤和操作目标，真实相似度由视觉索引提供。
+    eligible_clips = {
+        clip.clip_id: clip
+        for clip in tutorial.clips
+        if clip.step_id not in completed_steps
+        and (intent is None or steps[clip.step_id].intent == intent)
+    }
+    scores: dict[str, float | None] = {}
+    status: VisualStatus | Literal["completed"]
+    if assembly_completed:
+        status = "completed"
+    elif retriever is None:
+        scores = dict.fromkeys(eligible_clips)
+        status = "ambiguous" if scores else "need_retake"
+    elif not eligible_clips:
+        status = "need_retake"
+    else:
+        query = VisualQuery(
+            tutorial_id=tutorial_id,
+            video_version=video_version,
+            photo=prepared,
+            intent=intent,
+            confirmed_step_id=confirmed_step_id,
+            eligible_clip_ids=tuple(eligible_clips),
+        )
+        try:
+            result = retriever(query)
+        except RetrievalUnavailable as exc:
+            raise HTTPException(status_code=503, detail="视觉检索暂不可用，请稍后重试") from exc
+        except ValidationError as exc:
+            raise HTTPException(status_code=502, detail="视觉检索返回了无效结果") from exc
+        if (result.tutorial_id, result.video_version) != (tutorial_id, video_version):
+            raise HTTPException(status_code=502, detail="视觉索引与当前教程或视频版本不一致")
+        for match in sorted(result.matches, key=lambda match: match.score, reverse=True):
+            if match.clip_id not in eligible_clips:
+                raise HTTPException(status_code=502, detail="视觉检索返回了不适用于当前查询的片段")
+            scores.setdefault(match.clip_id, match.score)
+        status = result.status
+
     candidates = []
-    for clip in tutorial.clips:
+    for clip_id, score in list(scores.items())[:MAX_CANDIDATES]:
+        clip = eligible_clips[clip_id]
         step = steps[clip.step_id]
-        if step.step_id in completed_steps or (intent is not None and step.intent != intent):
-            continue
         candidates.append(
             ClipCandidate(
                 step_id=step.step_id,
@@ -100,23 +149,15 @@ def query_clips(
                 preview_url=clip.preview_url,
                 start_ms=clip.start_ms,
                 end_ms=clip.end_ms,
-                score=None,
+                score=score,
             )
         )
-        if len(candidates) == MAX_CANDIDATES:
-            break
-
-    status: Literal["ambiguous", "need_retake", "completed"] = "need_retake"
-    if assembly_completed:
-        status = "completed"
-    elif candidates:
-        status = "ambiguous"
 
     return ClipQueryResponse(
         request_id=uuid4(),
         tutorial_id=tutorial_id,
         video_version=video_version,
-        retrieval_mode="fixture",
+        retrieval_mode="fixture" if retriever is None else "visual",
         status=status,
         selection=PhotoSelection(
             width=prepared.image.width,
