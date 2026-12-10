@@ -13,7 +13,7 @@ from backend.dinov2 import (
     VisualIndex,
 )
 from backend.photos import prepare_photo
-from backend.tutorial import Identifier, demo_tutorial
+from backend.tutorial import Identifier, Tutorial, demo_tutorial, read_tutorial_manifest
 
 
 class ReferenceFrame(BaseModel):
@@ -30,11 +30,17 @@ class ReferenceManifest(BaseModel):
     references: list[ReferenceFrame] = Field(min_length=1)
 
 
-def build_index(manifest_path: Path, destination: Path, device: str) -> VisualIndex:
-    manifest = ReferenceManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-    if (manifest.tutorial_id, manifest.video_version) != (demo_tutorial.tutorial_id, demo_tutorial.video_version):
+def build_index(
+    manifest_path: Path,
+    destination: Path,
+    device: str,
+    *,
+    tutorial: Tutorial = demo_tutorial,
+) -> VisualIndex:
+    manifest = ReferenceManifest.model_validate_json(manifest_path.read_text(encoding="utf-8-sig"))
+    if (manifest.tutorial_id, manifest.video_version) != (tutorial.tutorial_id, tutorial.video_version):
         raise ValueError("参考帧清单与当前教程或视频版本不一致")
-    clip_ids = {clip.clip_id for clip in demo_tutorial.clips}
+    clip_ids = {clip.clip_id for clip in tutorial.clips}
     manifest_directory = manifest_path.resolve().parent
     output_path = destination.resolve()
     sources = []
@@ -83,8 +89,14 @@ def main() -> None:
     parser.add_argument("manifest", type=Path, help="参考帧清单 JSON")
     parser.add_argument("output", type=Path, help="生成的索引 JSON")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--tutorial-manifest", type=Path, help="与参考帧清单对应的教程资料包 JSON")
     args = parser.parse_args()
-    index = build_index(args.manifest, args.output, args.device)
+    tutorial = demo_tutorial
+    if args.tutorial_manifest is not None:
+        if args.output.resolve() == args.tutorial_manifest.resolve():
+            parser.error("索引文件和教程资料包须使用不同路径")
+        tutorial = read_tutorial_manifest(args.tutorial_manifest)
+    index = build_index(args.manifest, args.output, args.device, tutorial=tutorial)
     print(f"已写入 {args.output}，索引 {index.index_version}，参考帧 {len(index.frames)} 张")
 
 

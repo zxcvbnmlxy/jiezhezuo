@@ -22,13 +22,19 @@ Android 真机联调时，可用 USB 连接已开启调试的设备，在开发�
 
 [样件资料包](demo_tutorial.json) 中，`part-inner-shaft` 是内轴，安装对应 `step-03`，检查缺口和拆出内轴各有独立步骤。视频时间为联调样例，`video_url` 和 `preview_url` 暂用 `null`。
 
+### 使用组员提供的资料包
+
+复制样件资料包的结构到素材目录，用实际的 `tutorial_id`、`video_version`、零件、步骤和片段时间替换样例。设置 `JIEZHEZUO_TUTORIAL_MANIFEST` 指向这份 JSON，再启动后端。一个后端进程使用一份资料包，未配置时使用内置样件。Android 的教程请求和照片查询都要传当前资料包的教程及视频版本。
+
+使用部署后可访问的原片时，将地址填写在 `video_url`。使用本机原片时，填写 `video_file`，例如 `media/assembly.mp4`，将文件放在资料包目录内。后端会在教程响应中提供带版本参数的 `video_url`。Android 将这种相对地址与 API 所在主机拼接，可通过 HTTP `Range` 按字节读取原片并定位，访问其他版本返回 `404`。视频和标注更新时一起更新 `video_version` 并重建索引。[Starlette 文件响应](https://starlette.dev/responses/#fileresponse)
+
 ## 点选查询
 
 `POST /api/v1/clip-queries` 接收 `multipart/form-data`。
 
 - `photo` 是 JPEG、PNG 或 WebP，文件最多 10 MiB，解码尺寸不超过 3000 万像素。
 - `x` 和 `y` 是纠正朝向后照片上的归一化点位，范围均为 `0–1`。手机应按照片实际显示区域换算坐标。后端按 EXIF 统一朝向，把点位换算成像素坐标，再裁出边长为短边 35% 的正方形。
-- `tutorial_id` 传 `demo-assembly`，`video_version` 传 `v1`。
+- `tutorial_id` 和 `video_version` 使用当前资料包中的值。内置样件使用 `demo-assembly` 和 `v1`。
 - `intent` 可选，支持 `assemble`（装配）、`inspect`（检查）和 `disassemble`（拆卸）。`confirmed_step_id` 可选，传当前教程中最近确认完成的步骤。
 
 ```powershell
@@ -94,7 +100,7 @@ $env:JIEZHEZUO_VISUAL_DEVICE = 'cpu'
 & $vision_py -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-参考帧清单中的 `image` 使用相对于清单目录的路径，`x` 与 `y` 指照片方向校正后的目标零件点位。相同片段可在清单中出现多次。当前服务接受 `demo-assembly/v1` 及其资料包已有的 `clip_id`。
+参考帧清单中的 `image` 使用相对于清单目录的路径，`x` 与 `y` 指照片方向校正后的目标零件点位。相同片段可在清单中出现多次。为外部资料包建索引时，给 `backend.build_visual_index` 增加 `--tutorial-manifest` 并传入该教程 JSON。参考帧清单的教程、视频版本和片段编号必须与这份资料包一致。
 
 ```json
 {

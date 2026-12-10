@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+from mimetypes import guess_type
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -62,3 +64,44 @@ class Tutorial(BaseModel):
 demo_tutorial = Tutorial.model_validate_json(
     Path(__file__).with_name("demo_tutorial.json").read_text(encoding="utf-8")
 )
+
+
+class TutorialManifest(Tutorial):
+    video_url: str | None = None
+    video_file: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def validate_video_source(self) -> Self:
+        if self.video_file is not None and self.video_url is not None:
+            raise ValueError("同一教程版本只能配置 video_file 或 video_url 其中之一")
+        return self
+
+
+@dataclass(frozen=True)
+class TutorialSource:
+    tutorial: Tutorial
+    video_file: Path | None = None
+
+
+demo_source = TutorialSource(demo_tutorial)
+
+
+def read_tutorial_manifest(path: Path) -> TutorialManifest:
+    return TutorialManifest.model_validate_json(path.read_text(encoding="utf-8-sig"))
+
+
+def load_tutorial_source(path: Path) -> TutorialSource:
+    manifest = read_tutorial_manifest(path)
+    tutorial = Tutorial.model_validate(manifest.model_dump(exclude={"video_file"}))
+    if manifest.video_file is None:
+        return TutorialSource(tutorial)
+
+    directory = path.resolve().parent
+    relative_video = Path(manifest.video_file)
+    video = (directory / relative_video).resolve()
+    if relative_video.is_absolute() or not video.is_relative_to(directory) or not video.is_file():
+        raise ValueError("video_file 须指向资料包目录内已有的视频文件")
+    media_type, encoding = guess_type(video.name)
+    if encoding is not None or media_type is None or not media_type.startswith("video/"):
+        raise ValueError("video_file 须使用可识别的视频扩展名")
+    return TutorialSource(tutorial, video)

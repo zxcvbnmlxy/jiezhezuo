@@ -5,26 +5,31 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ValidationError
 
 from backend.photos import PhotoTooLarge, prepare_photo
 from backend.retrieval import ClipRetriever, RetrievalUnavailable, VisualQuery, VisualStatus
-from backend.tutorial import Identifier, Intent, Tutorial, demo_tutorial
+from backend.tutorial import Identifier, Intent, Tutorial, TutorialSource, demo_source, load_tutorial_source
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    manifest_path = getenv("JIEZHEZUO_TUTORIAL_MANIFEST")
+    source = load_tutorial_source(Path(manifest_path)) if manifest_path else demo_source
     index_path = getenv("JIEZHEZUO_VISUAL_INDEX")
     if index_path:
         from backend.dinov2 import load_dinov2_retriever
 
         application.state.clip_retriever = load_dinov2_retriever(
-            Path(index_path), demo_tutorial, getenv("JIEZHEZUO_VISUAL_DEVICE", "auto")
+            Path(index_path), source.tutorial, getenv("JIEZHEZUO_VISUAL_DEVICE", "auto")
         )
+    application.state.tutorial_source = source
     try:
         yield
     finally:
+        del application.state.tutorial_source
         if index_path:
             del application.state.clip_retriever
 
@@ -62,11 +67,55 @@ class ClipQueryResponse(BaseModel):
     candidates: list[ClipCandidate]
 
 
-@app.get("/api/v1/tutorials/{tutorial_id}", summary="读取教程资料包")
-def get_tutorial(tutorial_id: Identifier, video_version: Identifier) -> Tutorial:
-    if (tutorial_id, video_version) != (demo_tutorial.tutorial_id, demo_tutorial.video_version):
+def get_tutorial_source(request: Request) -> TutorialSource:
+    return getattr(request.app.state, "tutorial_source", demo_source)
+
+
+TutorialDependency = Annotated[TutorialSource, Depends(get_tutorial_source)]
+
+
+def require_tutorial(tutorial: Tutorial, tutorial_id: str, video_version: str) -> Tutorial:
+    if (tutorial_id, video_version) != (tutorial.tutorial_id, tutorial.video_version):
         raise HTTPException(status_code=404, detail="找不到该教程或视频版本")
-    return demo_tutorial
+    return tutorial
+
+
+@app.get("/api/v1/tutorials/{tutorial_id}", summary="读取教程资料包")
+def get_tutorial(
+    tutorial_id: Identifier,
+    video_version: Identifier,
+    request: Request,
+    source: TutorialDependency = demo_source,
+) -> Tutorial:
+    tutorial = require_tutorial(source.tutorial, tutorial_id, video_version)
+    if source.video_file is None:
+        return tutorial
+    video = request.url_for("get_tutorial_video", tutorial_id=tutorial_id).include_query_params(
+        video_version=video_version
+    )
+    return tutorial.model_copy(update={"video_url": f"{video.path}?{video.query}"})
+
+
+@app.head(
+    "/api/v1/tutorials/{tutorial_id}/video",
+    name="head_tutorial_video",
+    include_in_schema=False,
+)
+@app.get(
+    "/api/v1/tutorials/{tutorial_id}/video",
+    summary="读取当前教程的原视频",
+    response_class=FileResponse,
+    responses={206: {"description": "视频字节范围"}, 404: {"description": "找不到这个版本的本地视频"}},
+)
+def get_tutorial_video(
+    tutorial_id: Identifier,
+    video_version: Identifier,
+    source: TutorialDependency = demo_source,
+) -> FileResponse:
+    require_tutorial(source.tutorial, tutorial_id, video_version)
+    if source.video_file is None or not source.video_file.is_file():
+        raise HTTPException(status_code=404, detail="当前教程没有可读取的本地视频")
+    return FileResponse(source.video_file)
 
 
 def get_clip_retriever(request: Request) -> ClipRetriever | None:
@@ -90,8 +139,9 @@ def query_clips(
     intent: Annotated[Intent | None, Form()] = None,
     confirmed_step_id: Annotated[Identifier | None, Form()] = None,
     retriever: Annotated[ClipRetriever | None, Depends(get_clip_retriever)] = None,
+    source: TutorialDependency = demo_source,
 ) -> ClipQueryResponse:
-    tutorial = get_tutorial(tutorial_id, video_version)
+    tutorial = require_tutorial(source.tutorial, tutorial_id, video_version)
     steps = {step.step_id: step for step in tutorial.steps}
     if confirmed_step_id is not None and confirmed_step_id not in steps:
         raise HTTPException(status_code=422, detail="已确认的步骤不属于当前教程")
