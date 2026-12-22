@@ -1,0 +1,45 @@
+{
+  "tutorial_id": "workshop-assembly",
+  "component_id": "demo-double-layer",
+  "video_version": "v2",
+  "video_url": null,
+  "parts": [
+    {
+      "part_id": "part-inner-shaft",
+      "name": "内轴"
+    },
+    {
+      "part_id": "part-outer-shell",
+      "name": "外壳"
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "step-03",
+      "part_id": "part-inner-shaft",
+      "name": "安装内轴",
+      "intent": "assemble"
+    },
+    {
+      "step_id": "step-10",
+      "part_id": "part-outer-shell",
+      "name": "装合外壳",
+      "intent": "assemble"
+    }
+  ],
+  "clips": [
+    {
+      "clip_id": "clip-install-inner-shaft",
+      "step_id": "step-03",
+      "start_ms": 500,
+      "end_ms": 2500
+    },
+    {
+      "clip_id": "clip-fit-outer-shell",
+      "step_id": "step-10",
+      "start_ms": 3500,
+      "end_ms": 5500
+    }
+  ],
+  "video_file": "sample.mp4"
+}

@@ -1,0 +1,19 @@
+{
+  "tutorial_id": "workshop-assembly",
+  "video_version": "v2",
+  "index_version": "workshop-smoke-2026-12-10",
+  "references": [
+    {
+      "clip_id": "clip-install-inner-shaft",
+      "image": "shaft.png",
+      "x": 0.2578125,
+      "y": 0.5
+    },
+    {
+      "clip_id": "clip-fit-outer-shell",
+      "image": "shell.png",
+      "x": 0.7390625,
+      "y": 0.5
+    }
+  ]
+}

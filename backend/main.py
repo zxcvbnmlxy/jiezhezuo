@@ -80,6 +80,28 @@ def require_tutorial(tutorial: Tutorial, tutorial_id: str, video_version: str) -
     return tutorial
 
 
+class SessionInfo(BaseModel):
+    tutorial: Tutorial
+    retrieval_mode: Literal["fixture", "visual"]
+
+
+def get_clip_retriever(request: Request) -> ClipRetriever | None:
+    return getattr(request.app.state, "clip_retriever", None)
+
+
+@app.get("/api/v1/session", summary="获取当前教程和检索模式")
+def get_session(
+    request: Request,
+    source: TutorialDependency,
+    retriever: Annotated[ClipRetriever | None, Depends(get_clip_retriever)],
+) -> SessionInfo:
+    tutorial = source.tutorial
+    return SessionInfo(
+        tutorial=get_tutorial(tutorial.tutorial_id, tutorial.video_version, request, source),
+        retrieval_mode="visual" if retriever is not None else "fixture",
+    )
+
+
 @app.get("/api/v1/tutorials/{tutorial_id}", summary="读取教程资料包")
 def get_tutorial(
     tutorial_id: Identifier,
@@ -116,10 +138,6 @@ def get_tutorial_video(
     if source.video_file is None or not source.video_file.is_file():
         raise HTTPException(status_code=404, detail="当前教程没有可读取的本地视频")
     return FileResponse(source.video_file)
-
-
-def get_clip_retriever(request: Request) -> ClipRetriever | None:
-    return getattr(request.app.state, "clip_retriever", None)
 
 
 @app.post(

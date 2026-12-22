@@ -28,6 +28,10 @@ Android 真机联调时，可用 USB 连接已开启调试的设备，在开发�
 
 使用部署后可访问的原片时，将地址填写在 `video_url`。使用本机原片时，填写 `video_file`，例如 `media/assembly.mp4`，将文件放在资料包目录内。后端会在教程响应中提供带版本参数的 `video_url`。Android 将这种相对地址与 API 所在主机拼接，可通过 HTTP `Range` 按字节读取原片并定位，访问其他版本返回 `404`。视频和标注更新时一起更新 `video_version` 并重建索引。[Starlette 文件响应](https://starlette.dev/responses/#fileresponse)
 
+## Android 联调
+
+`GET /api/v1/session` 返回 `tutorial` 和 `retrieval_mode`。前者使用下发给客户端的教程结构，包含可访问的版本化视频地址，后者在加载检索器后为 `visual`，无检索器时为 `fixture`。服务切换资料包后，客户端重新读取当前会话再查询。使用 [Android 联调说明](../android/README.md) 启动打包的双片段示例。
+
 ## 点选查询
 
 `POST /api/v1/clip-queries` 接收 `multipart/form-data`。
