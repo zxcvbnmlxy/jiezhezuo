@@ -39,7 +39,10 @@ class IndexedFrame(BaseModel):
 
 
 def tutorial_fingerprint(tutorial: Tutorial) -> str:
-    data = json.dumps(tutorial.model_dump(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    # Omit absent part metadata to keep existing versioned indexes readable.
+    fields = tutorial.model_dump()
+    fields["parts"] = [part.model_dump(exclude_none=True) for part in tutorial.parts]
+    data = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -128,12 +131,25 @@ def select_matches(scores: list[tuple[str, float]]) -> tuple[VisualStatus, list[
 
 def rank_for_progress(
     scores: list[tuple[str, float]], eligible: set[str], reviewable: set[str],
+    variant_groups: dict[str, str] | None = None,
 ) -> tuple[VisualStatus, list[VisualMatch], VisualMatch | None]:
     """Compare completed steps before excluding them from forward recommendations."""
     status, upcoming = select_matches([(key, score) for key, score in scores if key in eligible])
-    if not reviewable:
-        return status, upcoming, None
     past_status, past = select_matches([(key, score) for key, score in scores if key in reviewable])
+    if variant_groups and (past or upcoming):
+        # Ask for a size only if the shape itself is sufficiently clear. This
+        # includes ties across completed and upcoming steps of the same family.
+        best = max(matches[0].score for matches in (past, upcoming) if matches)
+        close_groups = {
+            variant_groups.get(match.clip_id)
+            for match in past + upcoming if best - match.score < MIN_MARGIN
+        }
+        if len(close_groups) > 1:
+            return "need_retake", [], None
+        if past and None not in close_groups and variant_groups.get(past[0].clip_id) in close_groups:
+            if upcoming and variant_groups.get(upcoming[0].clip_id) in close_groups:
+                return "ambiguous", upcoming, None
+            return "review", [], past[0]
     if past and (not upcoming or past[0].score >= upcoming[0].score + MIN_MARGIN):
         if past_status == "matched":
             return "review", [], past[0]
@@ -186,7 +202,7 @@ class Dinov2Retriever:
             raise RetrievalUnavailable("DINOv2 推理暂不可用") from exc
 
         scores_by_clip = list(zip(self.ids, similarities, strict=True))
-        status, matches, review = rank_for_progress(scores_by_clip, eligible, reviewable)
+        status, matches, review = rank_for_progress(scores_by_clip, eligible, reviewable, query.variant_groups)
         return VisualResult(
             tutorial_id=self.index.tutorial_id,
             video_version=self.index.video_version,

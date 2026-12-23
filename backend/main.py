@@ -7,11 +7,11 @@ from uuid import UUID, uuid4
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from backend.photos import PhotoTooLarge, prepare_photo
 from backend.retrieval import ClipRetriever, RetrievalUnavailable, VisualQuery, VisualStatus
-from backend.tutorial import Clip, Identifier, Intent, Tutorial, TutorialSource, demo_source, load_tutorial_source
+from backend.tutorial import Clip, Identifier, Intent, Part, Tutorial, TutorialSource, demo_source, load_tutorial_source
 
 
 @asynccontextmanager
@@ -49,6 +49,14 @@ class ClipCandidate(BaseModel):
     start_ms: int
     end_ms: int
     score: float | None
+    manufacturer_code: str | None = None
+    specification: str | None = None
+    review_only: bool = False
+
+
+class PartChoice(BaseModel):
+    part: Part
+    clips: list[ClipCandidate]
 
 
 class PhotoSelection(BaseModel):
@@ -63,10 +71,11 @@ class ClipQueryResponse(BaseModel):
     tutorial_id: str
     video_version: str
     retrieval_mode: Literal["fixture", "visual"]
-    status: VisualStatus | Literal["completed"]
+    status: VisualStatus | Literal["completed", "choose_part"]
     selection: PhotoSelection
     candidates: list[ClipCandidate]
     review_clip: ClipCandidate | None = None
+    part_choices: list[PartChoice] = Field(default_factory=list)
 
 
 def get_tutorial_source(request: Request) -> TutorialSource:
@@ -163,6 +172,9 @@ def query_clips(
 ) -> ClipQueryResponse:
     tutorial = require_tutorial(source.tutorial, tutorial_id, video_version)
     steps = {step.step_id: step for step in tutorial.steps}
+    parts = {part.part_id: part for part in tutorial.parts}
+    clip_parts = {clip.clip_id: parts[steps[clip.step_id].part_id] for clip in tutorial.clips}
+    groups = {key: part.variant_group for key, part in clip_parts.items() if part.variant_group}
     if confirmed_step_id is not None and confirmed_step_id not in steps:
         raise HTTPException(status_code=422, detail="已确认的步骤不属于当前教程")
     if not photo.size:
@@ -196,7 +208,7 @@ def query_clips(
     reviewable = {clip.clip_id: clip for clip in tutorial.clips if clip.step_id in completed_steps}
     review = None
     scores: dict[str, float | None] = {}
-    status: VisualStatus | Literal["completed"]
+    status: VisualStatus | Literal["completed", "choose_part"]
     if assembly_completed:
         status = "completed"
     elif retriever is None:
@@ -213,6 +225,7 @@ def query_clips(
             confirmed_step_id=confirmed_step_id,
             eligible_clip_ids=tuple(eligible_clips),
             reviewable_clip_ids=tuple(reviewable),
+            variant_groups=groups,
         )
         try:
             result = retriever(query)
@@ -233,6 +246,7 @@ def query_clips(
 
     def candidate(clip: Clip, score: float | None) -> ClipCandidate:
         step = steps[clip.step_id]
+        part = parts[step.part_id]
         return ClipCandidate(
             step_id=step.step_id,
             part_id=step.part_id,
@@ -242,7 +256,30 @@ def query_clips(
             start_ms=clip.start_ms,
             end_ms=clip.end_ms,
             score=score,
+            manufacturer_code=part.manufacturer_code,
+            specification=part.specification,
+            review_only=clip.clip_id in reviewable,
         )
+
+    # A photo may identify a shape, but cannot establish its dimensions. Expand the
+    # leading family from the catalog, independently of scores, progress and top-k.
+    choices = []
+    leader = review.clip_id if review else next(iter(scores), None)
+    group = groups.get(leader) if leader else None
+    if group:
+        status = "choose_part"
+        family = {p.part_id: PartChoice(part=p, clips=[]) for p in tutorial.parts if p.variant_group == group}
+        for clip in tutorial.clips:
+            if groups.get(clip.clip_id) != group:
+                continue
+            if clip.clip_id in eligible_clips or clip.clip_id in reviewable:
+                family[steps[clip.step_id].part_id].clips.append(candidate(clip, None))
+        choices = list(family.values())
+        review = None
+    # A lower-scoring variant must never bypass confirmation via a normal card.
+    candidates = [] if choices else [
+        candidate(eligible_clips[key], score) for key, score in scores.items() if key not in groups
+    ][:MAX_CANDIDATES]
 
     return ClipQueryResponse(
         request_id=uuid4(),
@@ -256,6 +293,7 @@ def query_clips(
             point=prepared.point,
             crop_box=prepared.crop_box,
         ),
-        candidates=[candidate(eligible_clips[key], score) for key, score in list(scores.items())[:MAX_CANDIDATES]],
+        candidates=candidates,
         review_clip=candidate(reviewable[review.clip_id], review.score) if review else None,
+        part_choices=choices,
     )

@@ -245,8 +245,7 @@ public class MainActivity extends Activity {
                     try {
                         showResults(response);
                     } catch (JSONException e) {
-                        results.removeAllViews();
-                        status.setText("返回的片段信息不完整，请重新连接。");
+                        invalidResults();
                     }
                 });
             } catch (Exception error) {
@@ -279,8 +278,60 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showPartChoices(JSONArray choices) throws JSONException {
+        results.removeAllViews();
+        status.setText("外形相似，照片无法确定尺寸。请核对包装编号或用直尺量好后再选。");
+        for (int i = 0; i < choices.length(); i++) {
+            JSONObject choice = choices.getJSONObject(i);
+            JSONObject part = choice.getJSONObject("part");
+            JSONArray clips = choice.getJSONArray("clips");
+            View row = getLayoutInflater().inflate(R.layout.part_choice, results, false);
+            String title = part.getString("name") + "  ·  " + part.getString("specification");
+            String code = "厂家编号 " + part.getString("manufacturer_code");
+            ((TextView) row.findViewById(R.id.part_size)).setText(title);
+            ((TextView) row.findViewById(R.id.part_code)).setText(code);
+            Button choose = row.findViewById(R.id.choose);
+            choose.setContentDescription("选择 " + title + " " + code);
+            if (clips.length() == 0) {
+                choose.setText("暂无片段");
+                choose.setEnabled(false);
+            } else {
+                choose.setOnClickListener(v -> {
+                    results.removeAllViews();
+                    status.setText("已选 " + title + "，请核对下方操作。");
+                    try {
+                        showClips(clips, false);
+                        Button back = new Button(this);
+                        back.setText("重新选择规格");
+                        back.setOnClickListener(b -> {
+                            try {
+                                showPartChoices(choices);
+                            } catch (JSONException e) {
+                                invalidResults();
+                            }
+                        });
+                        results.addView(back);
+                    } catch (JSONException e) {
+                        invalidResults();
+                    }
+                });
+            }
+            results.addView(row);
+        }
+        revealResults();
+    }
+
+    private void invalidResults() {
+        results.removeAllViews();
+        status.setText("返回的片段信息不完整，请重新连接。");
+    }
+
     private void showResults(JSONObject response) throws JSONException {
         String result = response.getString("status");
+        if ("choose_part".equals(result)) {
+            showPartChoices(response.getJSONArray("part_choices"));
+            return;
+        }
         if ("completed".equals(result)) {
             status.setText("这套组件已装配完成。可以重新开始练习。");
             return;
@@ -295,17 +346,29 @@ public class MainActivity extends Activity {
         status.setText(review ? "你点的部位更像已完成的步骤。回看不会改变进度。"
                 : "fixture".equals(session.mode) ? "模拟候选 · 未使用 AI"
                 : "matched".equals(result) ? "找到相关片段，请核对装配动作。" : "有多个可能的步骤，请先核对。");
+        showClips(clips, review);
+    }
+
+    private void showClips(JSONArray clips, boolean review) throws JSONException {
         for (int i = 0; i < clips.length(); i++) {
             JSONObject clip = clips.getJSONObject(i);
             String action = clip.getString("action_name");
+            String code = clip.isNull("manufacturer_code") ? "" : clip.getString("manufacturer_code");
+            String size = clip.isNull("specification") ? "" : clip.getString("specification");
+            String label = code.isEmpty() ? size : "厂家编号 " + code + (size.isEmpty() ? "" : "  ·  " + size);
             String step = clip.getString("step_id");
             int start = clip.getInt("start_ms"), end = clip.getInt("end_ms");
             if (start < 0 || end <= start) throw new JSONException("interval");
             View row = getLayoutInflater().inflate(R.layout.candidate, results, false);
+            if (!label.isEmpty()) {
+                TextView partLabel = row.findViewById(R.id.part_label);
+                partLabel.setText(label);
+                partLabel.setVisibility(View.VISIBLE);
+            }
             ((TextView) row.findViewById(R.id.action)).setText(action);
             ((TextView) row.findViewById(R.id.time)).setText(time(start) + " – " + time(end));
             Button play = row.findViewById(R.id.play);
-            if (review) {
+            if (review || clip.optBoolean("review_only")) {
                 play.setText("回看这一步");
                 row.findViewById(R.id.confirm).setVisibility(View.GONE);
             }
@@ -318,12 +381,18 @@ public class MainActivity extends Activity {
                     player.show();
                 });
             }
-            row.findViewById(R.id.confirm).setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle("已完成「" + action + "」？")
-                    .setMessage("确认后将跳过这一步和之前的装配步骤。")
-                    .setNegativeButton("取消", null).setPositiveButton("确认完成", (d, w) -> saveStep(step)).show());
+            if (!review && !clip.optBoolean("review_only")) {
+                row.findViewById(R.id.confirm).setOnClickListener(v -> new AlertDialog.Builder(this)
+                        .setTitle("已完成「" + action + "」？")
+                        .setMessage((label.isEmpty() ? "" : label + "\n") + "确认后将跳过这一步和之前的装配步骤。")
+                        .setNegativeButton("取消", null).setPositiveButton("确认完成", (d, w) -> saveStep(step)).show());
+            }
             results.addView(row);
         }
+        revealResults();
+    }
+
+    private void revealResults() {
         ScrollView page = findViewById(R.id.page);
         // Keep the first candidate in view on short screens, even with three matches.
         page.post(() -> {

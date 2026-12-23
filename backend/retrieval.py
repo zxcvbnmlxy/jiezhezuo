@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol, Self
 
 from pydantic import BaseModel, FiniteFloat, model_validator
@@ -16,6 +16,7 @@ class VisualQuery:
     confirmed_step_id: str | None
     eligible_clip_ids: tuple[str, ...]
     reviewable_clip_ids: tuple[str, ...] = ()
+    variant_groups: dict[str, str] = field(default_factory=dict)
 
 
 VisualStatus = Literal["matched", "ambiguous", "need_retake", "review"]

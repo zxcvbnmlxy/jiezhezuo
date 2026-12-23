@@ -8,11 +8,41 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=80)]
 Intent = Literal["assemble", "inspect", "disassemble"]
+PartText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
 class Part(BaseModel):
     part_id: Identifier
     name: str
+    manufacturer_code: PartText | None = None
+    specification: PartText | None = None
+    variant_group: PartText | None = None
+
+    @model_validator(mode="after")
+    def validate_variant(self) -> Self:
+        if self.variant_group and not (self.manufacturer_code and self.specification):
+            raise ValueError("同形零件须填写厂家编号和规格")
+        return self
+
+
+def check_part_catalog(parts: list[Part]) -> None:
+    codes = [p.manufacturer_code for p in parts if p.manufacturer_code]
+    if len(codes) != len(set(codes)):
+        raise ValueError("一套教程中同一厂家编号只能对应一个零件")
+    groups: dict[str, list[Part]] = {}
+    by_name: dict[str, list[Part]] = {}
+    for part in parts:
+        by_name.setdefault(part.name, []).append(part)
+        if part.variant_group:
+            groups.setdefault(part.variant_group, []).append(part)
+    for name, items in by_name.items():
+        if len(items) > 1 and any(p.manufacturer_code for p in items) and any(not p.variant_group for p in items):
+            raise ValueError(f"同名零件「{name}」请逐个填写厂家编号、规格和同形组")
+    for group, members in groups.items():
+        if len(members) < 2:
+            raise ValueError(f"同形组「{group}」至少需要两种规格")
+        if len({p.specification for p in members}) != len(members):
+            raise ValueError(f"同形组「{group}」的规格说明须有区别，请补充尺寸或用途")
 
 
 class Step(BaseModel):
@@ -47,6 +77,7 @@ class Tutorial(BaseModel):
 
     @model_validator(mode="after")
     def validate_references(self) -> Self:
+        check_part_catalog(self.parts)
         part_ids = {part.part_id for part in self.parts}
         step_ids = {step.step_id for step in self.steps}
         clip_ids = {clip.clip_id for clip in self.clips}

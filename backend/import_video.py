@@ -9,10 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.build_visual_index import ReferenceFrame, ReferenceManifest, build_index
 from backend.photos import prepare_photo
-from backend.tutorial import Clip, Identifier, Intent, Part, Step, TutorialManifest, load_tutorial_source
+from backend.tutorial import (
+    Clip, Identifier, Intent, Part, PartText, Step, TutorialManifest, check_part_catalog, load_tutorial_source,
+)
 from backend.video_frames import FRAME_MS, extract_frame, normalize_video
 
 COLUMNS = ["part", "action", "start_ms", "end_ms", "at_ms", "x", "y"]
+PART_COLUMNS = ["manufacturer_code", "specification", "variant_group"]
 
 
 class ImportSpec(BaseModel):
@@ -30,6 +33,15 @@ class Mark(BaseModel):
     at_ms: int = Field(ge=0)
     x: float | None = Field(default=None, ge=0, le=1)
     y: float | None = Field(default=None, ge=0, le=1)
+    manufacturer_code: PartText | None = None
+    specification: PartText | None = None
+    variant_group: PartText | None = None
+
+    @property
+    def part_key(self) -> tuple[str, str]:
+        if self.manufacturer_code:
+            return ("code", self.manufacturer_code)
+        return ("name", self.part)
 
     def align(self) -> int:
         if not self.start_ms <= self.at_ms < self.end_ms:
@@ -47,13 +59,15 @@ def read_marks(path: Path) -> list[Mark]:
     marks = []
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
-        if reader.fieldnames not in (COLUMNS, COLUMNS[:5]):
-            raise ValueError("CSV 表头应为 " + ",".join(COLUMNS))
+        headers = reader.fieldnames or []
+        if (not set(COLUMNS[:5]).issubset(headers) or set(headers) - set(COLUMNS + PART_COLUMNS)
+                or len(set(headers)) != len(headers) or ("x" in headers) != ("y" in headers)):
+            raise ValueError("请核对 CSV 表头 " + ",".join(COLUMNS + PART_COLUMNS))
         for row in reader:
             try:
                 if None in row:
                     raise ValueError("列数过多，含英文逗号的文字须用双引号括起来")
-                for key in ("x", "y"):
+                for key in ("x", "y", *PART_COLUMNS):
                     row[key] = (row.get(key) or "").strip() or None
                 mark = Mark.model_validate(row)
                 mark.at_ms = mark.align()
@@ -70,23 +84,40 @@ def read_marks(path: Path) -> list[Mark]:
     return marks
 
 
-def _prepare_table(root: Path, spec: ImportSpec, marks: list[Mark], duration: int) -> None:
+def catalog(marks: list[Mark]) -> dict[tuple[str, str], Part]:
+    parts: dict[tuple[str, str], Part] = {}
+    for mark in marks:
+        previous = parts.get(mark.part_key)
+        part = Part(
+            part_id=previous.part_id if previous else f"part-{len(parts)+1:02}",
+            name=mark.part, manufacturer_code=mark.manufacturer_code,
+            specification=mark.specification, variant_group=mark.variant_group,
+        )
+        if previous is not None:
+            if previous != part:
+                raise ValueError(f"「{mark.part_key[1]}」的名称、编号、规格或同形组不一致")
+            continue
+        parts[mark.part_key] = part
+    check_part_catalog(list(parts.values()))
+    return parts
+
+
+def _prepare_table(root: Path, spec: ImportSpec, marks: list[Mark], duration: int,
+                   parts: dict[tuple[str, str], Part]) -> None:
     for mark in marks:
         if mark.end_ms > duration:
             raise ValueError(f"「{mark.action}」结束时间 {mark.end_ms} ms 超过视频时长 {duration} ms")
 
-    parts: dict[str, Part] = {}
     actions: dict[tuple[str, str, int, int], Clip] = {}
     steps = []
     references = []
     for i, mark in enumerate(marks, 1):
-        if mark.part not in parts:
-            parts[mark.part] = Part(part_id=f"part-{len(parts)+1:02}", name=mark.part)
-        key = (mark.part, mark.action, mark.start_ms, mark.end_ms)
+        part = parts[mark.part_key]
+        key = (part.part_id, mark.action, mark.start_ms, mark.end_ms)
         if key not in actions:
             number = len(actions) + 1
             step = Step(step_id=f"step-{number:02}", name=mark.action,
-                        part_id=parts[mark.part].part_id, intent=spec.intent)
+                        part_id=part.part_id, intent=spec.intent)
             steps.append(step)
             actions[key] = Clip(clip_id=f"clip-{number:02}", step_id=step.step_id,
                                 start_ms=mark.start_ms, end_ms=mark.end_ms)
@@ -95,7 +126,8 @@ def _prepare_table(root: Path, spec: ImportSpec, marks: list[Mark], duration: in
         if mark.x is None:
             from backend.pick_part import pick_part
 
-            mark.x, mark.y = pick_part(image, mark.action, mark.at_ms)
+            label = " · ".join(value for value in (mark.action, part.manufacturer_code, part.specification) if value)
+            mark.x, mark.y = pick_part(image, label, mark.at_ms)
         reference = ReferenceFrame(clip_id=actions[key].clip_id, image=image.name, x=mark.x, y=mark.y)
         with image.open("rb") as stream:
             crop = prepare_photo(stream, reference.x, reference.y).crop
@@ -114,7 +146,7 @@ def _prepare_table(root: Path, spec: ImportSpec, marks: list[Mark], duration: in
     for name, model in [("tutorial.json", tutorial), ("references.json", manifest)]:
         (root / name).write_text(model.model_dump_json(indent=2), encoding="utf-8")
     with (root / "steps.csv").open("w", encoding="utf-8-sig", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=COLUMNS)
+        writer = csv.DictWriter(file, fieldnames=COLUMNS + PART_COLUMNS)
         writer.writeheader()
         writer.writerows(mark.model_dump() for mark in marks)
 
@@ -123,6 +155,7 @@ def import_video(
     video: Path, table: Path, output_root: Path, spec: ImportSpec, device: str = "cpu",
 ) -> Path:
     marks = read_marks(table)
+    parts = catalog(marks)
     parent = output_root / spec.tutorial_id
     destination = parent / spec.video_version
     if destination.exists():
@@ -133,7 +166,7 @@ def import_video(
         root = Path(temp) / "bundle"
         root.mkdir()
         duration = normalize_video(video, root / "video.mp4")
-        _prepare_table(root, spec, marks, duration)
+        _prepare_table(root, spec, marks, duration, parts)
         source = load_tutorial_source(root / "tutorial.json")
         index = build_index(root / "references.json", root / "index.json", device,
                             tutorial=source.tutorial, video_file=source.video_file)

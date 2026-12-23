@@ -1,0 +1,17 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:layout_marginTop="10dp" android:gravity="center_vertical"
+    android:background="@drawable/paper" android:padding="12dp">
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="wrap_content" android:layout_marginEnd="8dp"
+        android:orientation="vertical">
+        <TextView android:id="@+id/part_size" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textStyle="bold"
+            android:textColor="#112D29" android:textSize="17sp"/>
+        <TextView android:id="@+id/part_code" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="4dp"
+            android:textColor="#375952" android:textSize="14sp"/>
+    </LinearLayout>
+    <Button android:id="@+id/choose" style="@style/Action"
+        android:backgroundTint="#E3F3EB" android:text="选这件"/>
+</LinearLayout>

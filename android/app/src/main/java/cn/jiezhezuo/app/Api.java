@@ -32,13 +32,14 @@ final class Api {
     static final class Session {
         final String id, version, mode;
         final URL video;
-        final JSONArray steps;
+        final JSONArray steps, parts;
 
         Session(URL origin, JSONObject response) throws JSONException, IOException {
             JSONObject tutorial = response.getJSONObject("tutorial");
             id = tutorial.getString("tutorial_id");
             version = tutorial.getString("video_version");
             steps = tutorial.getJSONArray("steps");
+            parts = tutorial.getJSONArray("parts");
             mode = response.getString("retrieval_mode");
             video = tutorial.isNull("video_url") ? null : new URL(origin, tutorial.getString("video_url"));
             if (video != null && !allowed(video)) throw new IOException("该视频地址不可用");
@@ -62,7 +63,16 @@ final class Api {
         String progressLabel(String step) {
             for (int i = 0; i < steps.length(); i++) {
                 JSONObject item = steps.optJSONObject(i);
-                if (item != null && step.equals(item.optString("step_id"))) return item.optString("name");
+                if (item == null || !step.equals(item.optString("step_id"))) continue;
+                String name = item.optString("name");
+                for (int j = 0; j < parts.length(); j++) {
+                    JSONObject part = parts.optJSONObject(j);
+                    if (part != null && item.optString("part_id").equals(part.optString("part_id"))
+                            && !part.isNull("manufacturer_code")) {
+                        return name + " · " + part.optString("manufacturer_code");
+                    }
+                }
+                return name;
             }
             return "";
         }
