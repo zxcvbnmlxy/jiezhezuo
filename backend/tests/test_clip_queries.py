@@ -123,6 +123,33 @@ class ClipQueryTests(unittest.TestCase):
             self.query("assemble", "step-03", retrieve)
         self.assertEqual(raised.exception.status_code, 502)
 
+    def test_review_is_separate_from_unfinished_steps(self):
+        def retrieve(query: VisualQuery) -> VisualResult:
+            self.assertEqual(query.reviewable_clip_ids, ("clip-install-inner-shaft",))
+            return VisualResult(
+                tutorial_id=query.tutorial_id, video_version=query.video_version,
+                status="review", matches=[],
+                review_clip=VisualMatch(clip_id=query.reviewable_clip_ids[0], score=0.95),
+            )
+
+        response = self.query("assemble", "step-03", retrieve)
+        self.assertEqual(response.status, "review")
+        self.assertEqual(response.candidates, [])
+        self.assertEqual(response.review_clip.step_id, "step-03")
+        self.assertEqual(response.review_clip.action_name, "安装内轴")
+
+    def test_unfinished_clip_cannot_be_returned_as_review(self):
+        def retrieve(query: VisualQuery) -> VisualResult:
+            return VisualResult(
+                tutorial_id=query.tutorial_id, video_version=query.video_version,
+                status="review", matches=[],
+                review_clip=VisualMatch(clip_id=query.eligible_clip_ids[0], score=0.95),
+            )
+
+        with self.assertRaises(HTTPException) as raised:
+            self.query("assemble", "step-03", retrieve)
+        self.assertEqual(raised.exception.status_code, 502)
+
     def test_visual_rejects_non_finite_scores(self):
         def retrieve(query: VisualQuery) -> VisualResult:
             return VisualResult(

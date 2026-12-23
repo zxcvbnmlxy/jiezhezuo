@@ -24,6 +24,8 @@ Android 真机联调时，可用 USB 连接已开启调试的设备，在开发�
 
 ### 使用组员提供的资料包
 
+仅有原视频和动作时间时，可以直接使用 [视频导入与对照测试工具](../docs/装配视频导入与验收.md)。已有 JSON 清单的团队可以继续按下方方式接入。
+
 复制样件资料包的结构到素材目录，用实际的 `tutorial_id`、`video_version`、零件、步骤和片段时间替换样例。设置 `JIEZHEZUO_TUTORIAL_MANIFEST` 指向这份 JSON，再启动后端。一个后端进程使用一份资料包，未配置时使用内置样件。Android 的教程请求和照片查询都要传当前资料包的教程及视频版本。
 
 使用部署后可访问的原片时，将地址填写在 `video_url`。使用本机原片时，填写 `video_file`，例如 `media/assembly.mp4`，将文件放在资料包目录内。后端会在教程响应中提供带版本参数的 `video_url`。Android 将这种相对地址与 API 所在主机拼接，可通过 HTTP `Range` 按字节读取原片并定位，访问其他版本返回 `404`。视频和标注更新时一起更新 `video_version` 并重建索引。[Starlette 文件响应](https://starlette.dev/responses/#fileresponse)
@@ -82,7 +84,9 @@ curl.exe -X POST http://127.0.0.1:8000/api/v1/clip-queries -F "photo=@photo.jpg"
 
 视觉模块加载匹配的索引后，在服务启动前将一个同步可调用对象注册为 `app.state.clip_retriever`。该对象接收 [`VisualQuery`](retrieval.py)，其中 `photo.image` 和 `photo.crop` 分别是已校正的 RGB 整图和局部图，`photo.point` 为整图上的像素点位。检索范围由 `tutorial_id`、`video_version`、`intent`、`confirmed_step_id` 和 `eligible_clip_ids` 给出，检索只在允许的片段 ID 内排名。
 
-视觉模块返回 `VisualResult`。其中 `tutorial_id` 和 `video_version` 填实际使用的索引对应的教程与视频版本，`matches` 每项包含 `clip_id` 和有限数值 `score`，分数越高越相关。置信阈值和分差由视觉模块按评测结果决定，返回 `matched`、`ambiguous` 或 `need_retake`。补拍时返回空列表，匹配和歧义时至少返回一项。
+视觉模块返回 `VisualResult`。其中 `tutorial_id` 和 `video_version` 填实际使用的索引对应的教程与视频版本，`matches` 每项包含 `clip_id` 和有限数值 `score`，分数越高越相关。`matched` 和 `ambiguous` 至少返回一项，`need_retake` 和 `review` 的新步骤列表为空。
+
+装配中途，`reviewable_clip_ids` 是已确认的片段，和用于继续装配的 `eligible_clip_ids` 分开比较。若已确认片段明确胜出，接口返回 `status=review`、`candidates=[]` 和独立的 `review_clip`。Android 0.2.0 可播放它，但不会据此修改进度。新旧步骤太相似时提示补拍。最后一步已经确认后仍返回 `completed`。
 
 后端按分数排序，同一个 `clip_id` 保留最高分，最多返回三项。零件、步骤和片段起止时间来自对应版本的教程资料包。配置检索模块后，Android 响应中的 `retrieval_mode` 为 `visual`。最后一步已确认时直接返回 `completed`。
 

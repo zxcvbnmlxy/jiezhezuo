@@ -11,7 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from backend.photos import PhotoTooLarge, prepare_photo
 from backend.retrieval import ClipRetriever, RetrievalUnavailable, VisualQuery, VisualStatus
-from backend.tutorial import Identifier, Intent, Tutorial, TutorialSource, demo_source, load_tutorial_source
+from backend.tutorial import Clip, Identifier, Intent, Tutorial, TutorialSource, demo_source, load_tutorial_source
 
 
 @asynccontextmanager
@@ -23,7 +23,8 @@ async def lifespan(application: FastAPI):
         from backend.dinov2 import load_dinov2_retriever
 
         application.state.clip_retriever = load_dinov2_retriever(
-            Path(index_path), source.tutorial, getenv("JIEZHEZUO_VISUAL_DEVICE", "auto")
+            Path(index_path), source.tutorial, getenv("JIEZHEZUO_VISUAL_DEVICE", "auto"),
+            video_file=source.video_file,
         )
     application.state.tutorial_source = source
     try:
@@ -62,9 +63,10 @@ class ClipQueryResponse(BaseModel):
     tutorial_id: str
     video_version: str
     retrieval_mode: Literal["fixture", "visual"]
-    status: Literal["matched", "ambiguous", "need_retake", "completed"]
+    status: VisualStatus | Literal["completed"]
     selection: PhotoSelection
     candidates: list[ClipCandidate]
+    review_clip: ClipCandidate | None = None
 
 
 def get_tutorial_source(request: Request) -> TutorialSource:
@@ -191,6 +193,8 @@ def query_clips(
         if clip.step_id not in completed_steps
         and (intent is None or steps[clip.step_id].intent == intent)
     }
+    reviewable = {clip.clip_id: clip for clip in tutorial.clips if clip.step_id in completed_steps}
+    review = None
     scores: dict[str, float | None] = {}
     status: VisualStatus | Literal["completed"]
     if assembly_completed:
@@ -208,6 +212,7 @@ def query_clips(
             intent=intent,
             confirmed_step_id=confirmed_step_id,
             eligible_clip_ids=tuple(eligible_clips),
+            reviewable_clip_ids=tuple(reviewable),
         )
         try:
             result = retriever(query)
@@ -217,27 +222,26 @@ def query_clips(
             raise HTTPException(status_code=502, detail="视觉检索返回了无效结果") from exc
         if (result.tutorial_id, result.video_version) != (tutorial_id, video_version):
             raise HTTPException(status_code=502, detail="视觉索引与当前教程或视频版本不一致")
+        review = result.review_clip
+        if review is not None and review.clip_id not in reviewable:
+            raise HTTPException(status_code=502, detail="回看片段不属于已确认的步骤")
         for match in sorted(result.matches, key=lambda match: match.score, reverse=True):
             if match.clip_id not in eligible_clips:
                 raise HTTPException(status_code=502, detail="视觉检索返回了不适用于当前查询的片段")
             scores.setdefault(match.clip_id, match.score)
         status = result.status
 
-    candidates = []
-    for clip_id, score in list(scores.items())[:MAX_CANDIDATES]:
-        clip = eligible_clips[clip_id]
+    def candidate(clip: Clip, score: float | None) -> ClipCandidate:
         step = steps[clip.step_id]
-        candidates.append(
-            ClipCandidate(
-                step_id=step.step_id,
-                part_id=step.part_id,
-                clip_id=clip.clip_id,
-                action_name=step.name,
-                preview_url=clip.preview_url,
-                start_ms=clip.start_ms,
-                end_ms=clip.end_ms,
-                score=score,
-            )
+        return ClipCandidate(
+            step_id=step.step_id,
+            part_id=step.part_id,
+            clip_id=clip.clip_id,
+            action_name=step.name,
+            preview_url=clip.preview_url,
+            start_ms=clip.start_ms,
+            end_ms=clip.end_ms,
+            score=score,
         )
 
     return ClipQueryResponse(
@@ -252,5 +256,6 @@ def query_clips(
             point=prepared.point,
             crop_box=prepared.crop_box,
         ),
-        candidates=candidates,
+        candidates=[candidate(eligible_clips[key], score) for key, score in list(scores.items())[:MAX_CANDIDATES]],
+        review_clip=candidate(reviewable[review.clip_id], review.score) if review else None,
     )

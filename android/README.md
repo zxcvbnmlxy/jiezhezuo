@@ -29,6 +29,8 @@
 
 ## 换成实物教程
 
-另建一个目录，按 [后端教程资料包规范](../backend/README.md) 填写真实片段、准备视频和标注，生成索引。指定 `JIEZHEZUO_TUTORIAL_MANIFEST`、`JIEZHEZUO_VISUAL_INDEX`，用视觉虚拟环境运行 `python -m uvicorn backend.main:app --host 127.0.0.1 --port 8002`。此时不要使用会固定载入合成样例的 `backend.run_demo`。
+按 [视频导入说明](../docs/装配视频导入与验收.md) 准备视频和标注表，生成新版本的资料包。用视觉虚拟环境运行 `python -m backend.run_demo --bundle 资料包版本目录`，省略 `--bundle` 时会载入内置合成样例。
+
+0.2.0 版支持回看已确认的步骤。先确认「安装内轴」，再点选同一位置查找，界面应显示「回看这一步」。播放并退出后，已确认的进度保持不变。此时点外壳，仍能确认下一步。
 
 应用通过 `GET /api/v1/session` 自动发现本次教程。更换后点右上角重连，选择实拍图或拍照。仅使用返回的 `video_url` 回看原片。移动端当前只查询装配动作。对未配置视觉索引的服务会明确显示「模拟模式」。

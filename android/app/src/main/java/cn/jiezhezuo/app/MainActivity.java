@@ -289,8 +289,11 @@ public class MainActivity extends Activity {
             status.setText("没看清这个零件。请靠近拍摄，或重新点选有细节的位置。");
             return;
         }
-        JSONArray clips = response.getJSONArray("candidates");
-        status.setText("fixture".equals(session.mode) ? "模拟候选 · 未使用 AI"
+        boolean review = "review".equals(result);
+        JSONArray clips = review ? new JSONArray().put(response.getJSONObject("review_clip"))
+                : response.getJSONArray("candidates");
+        status.setText(review ? "你点的部位更像已完成的步骤。回看不会改变进度。"
+                : "fixture".equals(session.mode) ? "模拟候选 · 未使用 AI"
                 : "matched".equals(result) ? "找到相关片段，请核对装配动作。" : "有多个可能的步骤，请先核对。");
         for (int i = 0; i < clips.length(); i++) {
             JSONObject clip = clips.getJSONObject(i);
@@ -302,6 +305,10 @@ public class MainActivity extends Activity {
             ((TextView) row.findViewById(R.id.action)).setText(action);
             ((TextView) row.findViewById(R.id.time)).setText(time(start) + " – " + time(end));
             Button play = row.findViewById(R.id.play);
+            if (review) {
+                play.setText("回看这一步");
+                row.findViewById(R.id.confirm).setVisibility(View.GONE);
+            }
             if (session.video == null) {
                 play.setText("暂无原片");
                 play.setEnabled(false);

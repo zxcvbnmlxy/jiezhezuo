@@ -11,6 +11,8 @@ from backend.dinov2 import (
     Dinov2Encoder,
     IndexedFrame,
     VisualIndex,
+    tutorial_fingerprint,
+    video_fingerprint,
 )
 from backend.photos import prepare_photo
 from backend.tutorial import Identifier, Tutorial, demo_tutorial, read_tutorial_manifest
@@ -36,6 +38,7 @@ def build_index(
     device: str,
     *,
     tutorial: Tutorial = demo_tutorial,
+    video_file: Path | None = None,
 ) -> VisualIndex:
     manifest = ReferenceManifest.model_validate_json(manifest_path.read_text(encoding="utf-8-sig"))
     if (manifest.tutorial_id, manifest.video_version) != (tutorial.tutorial_id, tutorial.video_version):
@@ -46,6 +49,8 @@ def build_index(
     sources = []
     if output_path == manifest_path.resolve():
         raise ValueError("索引文件和参考帧清单须使用不同路径")
+    if video_file is not None and output_path == video_file.resolve():
+        raise ValueError("索引文件和视频须使用不同路径")
     for reference in manifest.references:
         source = (manifest_directory / reference.image).resolve()
         if not source.is_relative_to(manifest_directory) or not source.is_file():
@@ -72,6 +77,8 @@ def build_index(
         model_revision=MODEL_REVISION,
         preprocessing_version=PREPROCESSING_VERSION,
         frames=frames,
+        tutorial_sha256=tutorial_fingerprint(tutorial),
+        video_sha256=video_fingerprint(video_file) if video_file is not None else None,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_path.parent, delete=False) as file:
@@ -92,11 +99,24 @@ def main() -> None:
     parser.add_argument("--tutorial-manifest", type=Path, help="与参考帧清单对应的教程资料包 JSON")
     args = parser.parse_args()
     tutorial = demo_tutorial
+    video = None
     if args.tutorial_manifest is not None:
         if args.output.resolve() == args.tutorial_manifest.resolve():
             parser.error("索引文件和教程资料包须使用不同路径")
-        tutorial = read_tutorial_manifest(args.tutorial_manifest)
-    index = build_index(args.manifest, args.output, args.device, tutorial=tutorial)
+        manifest = read_tutorial_manifest(args.tutorial_manifest)
+        if manifest.video_file:
+            folder = args.tutorial_manifest.resolve().parent
+            relative = Path(manifest.video_file)
+            path = (folder / relative).resolve()
+            if relative.is_absolute() or not path.is_relative_to(folder):
+                parser.error("video_file 必须在资料包目录内")
+            if path == args.output.resolve():
+                parser.error("索引文件和视频须使用不同路径")
+            # An annotator may only have the reference images and a copy of the manifest.
+            if path.is_file():
+                video = path
+        tutorial = Tutorial.model_validate(manifest.model_dump(exclude={"video_file"}))
+    index = build_index(args.manifest, args.output, args.device, tutorial=tutorial, video_file=video)
     print(f"已写入 {args.output}，索引 {index.index_version}，参考帧 {len(index.frames)} 张")
 
 

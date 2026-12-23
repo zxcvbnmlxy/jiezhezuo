@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from pathlib import Path
 from threading import Lock
@@ -36,6 +38,16 @@ class IndexedFrame(BaseModel):
     crop: Vector
 
 
+def tutorial_fingerprint(tutorial: Tutorial) -> str:
+    data = json.dumps(tutorial.model_dump(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def video_fingerprint(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 class VisualIndex(BaseModel):
     format_version: Literal[1]
     tutorial_id: Identifier
@@ -45,6 +57,9 @@ class VisualIndex(BaseModel):
     model_revision: str
     preprocessing_version: str
     frames: list[IndexedFrame] = Field(min_length=1)
+    # Legacy indexes only carry tutorial_id and video_version.
+    tutorial_sha256: str | None = None
+    video_sha256: str | None = None
 
     def validate_for(self, tutorial: Tutorial) -> None:
         if (self.tutorial_id, self.video_version) != (tutorial.tutorial_id, tutorial.video_version):
@@ -56,6 +71,12 @@ class VisualIndex(BaseModel):
         unknown = {frame.clip_id for frame in self.frames} - {clip.clip_id for clip in tutorial.clips}
         if unknown:
             raise ValueError(f"视觉索引包含不存在的片段：{', '.join(sorted(unknown))}")
+        if self.tutorial_sha256 is not None and self.tutorial_sha256 != tutorial_fingerprint(tutorial):
+            raise ValueError("教程步骤或时间标注已改变，请更新版本并重建索引")
+
+    def validate_video(self, path: Path | None) -> None:
+        if self.video_sha256 is not None and (path is None or video_fingerprint(path) != self.video_sha256):
+            raise ValueError("原片与建索引时的视频不一致，请更新版本并重建索引")
 
 
 class Dinov2Encoder:
@@ -105,6 +126,23 @@ def select_matches(scores: list[tuple[str, float]]) -> tuple[VisualStatus, list[
     return status, [VisualMatch(clip_id=clip_id, score=score) for clip_id, score in ranked]
 
 
+def rank_for_progress(
+    scores: list[tuple[str, float]], eligible: set[str], reviewable: set[str],
+) -> tuple[VisualStatus, list[VisualMatch], VisualMatch | None]:
+    """Compare completed steps before excluding them from forward recommendations."""
+    status, upcoming = select_matches([(key, score) for key, score in scores if key in eligible])
+    if not reviewable:
+        return status, upcoming, None
+    past_status, past = select_matches([(key, score) for key, score in scores if key in reviewable])
+    if past and (not upcoming or past[0].score >= upcoming[0].score + MIN_MARGIN):
+        if past_status == "matched":
+            return "review", [], past[0]
+        return "need_retake", [], None
+    if past and upcoming and past[0].score > upcoming[0].score - MIN_MARGIN:
+        return "need_retake", [], None
+    return status, upcoming, None
+
+
 class Dinov2Retriever:
     def __init__(self, index: VisualIndex, encoder: Dinov2Encoder):
         self.index = index
@@ -121,9 +159,16 @@ class Dinov2Retriever:
             raise ValueError("索引特征必须为单位向量，请重建索引")
         return matrix
 
+    def feature_scores(self, photo: PreparedPhoto) -> tuple[Tensor, Tensor]:
+        whole, crop = self.encoder.encode(photo)
+        scene = self.whole @ whole
+        fused = scene * (1 - CROP_WEIGHT) + (self.crop @ crop) * CROP_WEIGHT
+        return scene.clamp(-1, 1), fused.clamp(-1, 1)
+
     def __call__(self, query: VisualQuery) -> VisualResult:
         eligible = set(query.eligible_clip_ids)
-        if eligible.isdisjoint(self.ids):
+        reviewable = set(query.reviewable_clip_ids)
+        if eligible.isdisjoint(self.ids) and reviewable.isdisjoint(self.ids):
             raise RetrievalUnavailable("当前可查询片段没有参考帧")
         if all(low == high for low, high in query.photo.crop.getextrema()):
             return VisualResult(
@@ -134,29 +179,29 @@ class Dinov2Retriever:
             )
 
         try:
-            whole, crop = self.encoder.encode(query.photo)
-            scores = (self.whole @ whole) * (1 - CROP_WEIGHT) + (self.crop @ crop) * CROP_WEIGHT
-            similarities = scores.clamp(-1, 1).tolist()
+            _, scores = self.feature_scores(query.photo)
+            similarities = scores.tolist()
         except RuntimeError as exc:
             logger.exception("DINOv2 inference failed")
             raise RetrievalUnavailable("DINOv2 推理暂不可用") from exc
 
-        status, matches = select_matches([
-            (clip_id, score)
-            for clip_id, score in zip(self.ids, similarities, strict=True)
-            if clip_id in eligible
-        ])
+        scores_by_clip = list(zip(self.ids, similarities, strict=True))
+        status, matches, review = rank_for_progress(scores_by_clip, eligible, reviewable)
         return VisualResult(
             tutorial_id=self.index.tutorial_id,
             video_version=self.index.video_version,
             status=status,
             matches=matches,
+            review_clip=review,
         )
 
 
-def load_dinov2_retriever(path: Path, tutorial: Tutorial, device: str) -> Dinov2Retriever:
+def load_dinov2_retriever(
+    path: Path, tutorial: Tutorial, device: str, *, video_file: Path | None = None,
+) -> Dinov2Retriever:
     index = VisualIndex.model_validate_json(path.read_text(encoding="utf-8"))
     index.validate_for(tutorial)
+    index.validate_video(video_file)
     encoder = Dinov2Encoder(device)
     retriever = Dinov2Retriever(index, encoder)
     logger.info("Loaded DINOv2 index %s with %d reference frames on %s", index.index_version, len(index.frames), encoder.device)

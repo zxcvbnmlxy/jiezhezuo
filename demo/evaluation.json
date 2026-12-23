@@ -1,0 +1,9 @@
+{
+  "tutorial_id": "workshop-assembly",
+  "video_version": "v3",
+  "batch": "合成图点位联调，不作为实物准确率",
+  "cases": [
+    {"image":"mobile/query.png", "x":0.271875, "y":0.5, "expected":"clip-01"},
+    {"image":"mobile/query.png", "x":0.725, "y":0.5, "expected":"clip-02"}
+  ]
+}

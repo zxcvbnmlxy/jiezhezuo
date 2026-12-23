@@ -15,9 +15,10 @@ class VisualQuery:
     intent: Intent | None
     confirmed_step_id: str | None
     eligible_clip_ids: tuple[str, ...]
+    reviewable_clip_ids: tuple[str, ...] = ()
 
 
-VisualStatus = Literal["matched", "ambiguous", "need_retake"]
+VisualStatus = Literal["matched", "ambiguous", "need_retake", "review"]
 
 
 class VisualMatch(BaseModel):
@@ -30,11 +31,14 @@ class VisualResult(BaseModel):
     video_version: Identifier
     status: VisualStatus
     matches: list[VisualMatch]
+    review_clip: VisualMatch | None = None
 
     @model_validator(mode="after")
     def validate_matches(self) -> Self:
-        if bool(self.matches) == (self.status == "need_retake"):
-            raise ValueError("补拍状态应无候选，匹配或歧义状态应有候选")
+        if bool(self.matches) != (self.status in {"matched", "ambiguous"}):
+            raise ValueError("只有匹配和歧义状态应有新步骤候选")
+        if (self.status == "review") != (self.review_clip is not None):
+            raise ValueError("回看状态须单独提供已确认的片段")
         return self
 
 
