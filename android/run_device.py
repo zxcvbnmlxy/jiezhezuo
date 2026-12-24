@@ -29,11 +29,14 @@ def resolve_adb():
 def main():
     parser = argparse.ArgumentParser(description="将调试包安装到指定 Android 设备并连接本机服务")
     parser.add_argument("--serial", help="adb devices 中的设备序列号")
+    parser.add_argument("--port", type=int, default=8002, help="电脑上的教程服务端口，设备端仍使用 8002")
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("端口号须为 1 到 65535")
     if not APK.is_file():
         parser.error("请先在 android 目录执行 gradlew.bat :app:assembleDebug。")
     try:
-        with urlopen("http://127.0.0.1:8002/api/v1/session", timeout=5) as response:
+        with urlopen(f"http://127.0.0.1:{args.port}/api/v1/session", timeout=5) as response:
             session = json.load(response)
         print("当前教程", session["tutorial"]["tutorial_id"], "检索模式", session["retrieval_mode"])
     except (URLError, OSError, ValueError, KeyError, TypeError) as exc:
@@ -50,7 +53,7 @@ def main():
     if target not in devices:
         parser.error("指定设备未连接或尚未授权。")
     command = [adb, "-s", target]
-    subprocess.run(command + ["reverse", "tcp:8002", "tcp:8002"], check=True)
+    subprocess.run(command + ["reverse", "tcp:8002", f"tcp:{args.port}"], check=True)
     subprocess.run(command + ["install", "-r", str(APK)], check=True)
     subprocess.run(command + ["shell", "am", "start", "-W", "-n", "cn.jiezhezuo.app/.MainActivity"], check=True)
 

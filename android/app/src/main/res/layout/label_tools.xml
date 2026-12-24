@@ -1,0 +1,17 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:layout_marginTop="10dp" android:orientation="vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+        <Button android:id="@+id/label_camera" style="@style/Action" android:text="拍包装"
+            android:layout_width="0dp" android:layout_weight="1" android:paddingHorizontal="4dp"/>
+        <Button android:id="@+id/label_gallery" style="@style/Action" android:text="选标签图"
+            android:layout_width="0dp" android:layout_weight="1" android:paddingHorizontal="4dp"
+            android:layout_marginHorizontal="8dp"/>
+        <Button android:id="@+id/label_input" style="@style/Action" android:text="手输编号"
+            android:layout_width="0dp" android:layout_weight="1" android:paddingHorizontal="4dp"/>
+    </LinearLayout>
+    <TextView android:id="@+id/label_hint" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="8dp"
+        android:text="只拍一个完整编号，也可直接按尺寸选。"
+        android:accessibilityLiveRegion="polite" android:textSize="14sp" android:textColor="#375952"/>
+</LinearLayout>

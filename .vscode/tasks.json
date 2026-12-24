@@ -2,6 +2,13 @@
     "version": "2.0.0",
     "tasks": [
         {
+            "label": "接着做 · 安装并连接包装编号演示",
+            "type": "process",
+            "command": "python",
+            "args": ["${workspaceFolder}/android/run_device.py", "--port", "8014"],
+            "problemMatcher": []
+        },
+        {
             "label": "接着做 · 安装调试 APK 并连接本机服务",
             "type": "process",
             "command": "python",

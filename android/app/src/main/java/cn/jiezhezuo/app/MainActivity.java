@@ -20,10 +20,11 @@ import org.json.*;
 import java.io.*;
 import java.net.MalformedURLException;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.*;
 
 public class MainActivity extends Activity {
-    private static final int CAMERA = 41, GALLERY = 42;
+    private static final int CAMERA = 41, GALLERY = 42, LABEL_CAMERA = 43, LABEL_GALLERY = 44;
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private PhotoView photo;
     private Button connect, search, reset;
@@ -37,6 +38,7 @@ public class MainActivity extends Activity {
     private int imageVersion;
     private boolean pending;
     private ClipPlayer player;
+    private LabelCheck labels;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -65,8 +67,8 @@ public class MainActivity extends Activity {
         });
         connect.setOnClickListener(v -> configure());
         search.setOnClickListener(v -> search());
-        findViewById(R.id.camera).setOnClickListener(v -> capture());
-        findViewById(R.id.gallery).setOnClickListener(v -> pick());
+        findViewById(R.id.camera).setOnClickListener(v -> capture(CAMERA));
+        findViewById(R.id.gallery).setOnClickListener(v -> pick(GALLERY));
         findViewById(R.id.demo).setOnClickListener(v -> loadPhoto(null));
         reset.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setMessage("清除这版教程的装配进度？")
@@ -128,20 +130,22 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void pick() {
+    private void pick(int request) {
         try {
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), GALLERY);
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), request);
         } catch (ActivityNotFoundException e) {
             status.setText("系统相册不可用，请尝试拍照。");
         }
     }
 
-    private File cameraFile() { return new File(getCacheDir(), "capture/part.jpg"); }
+    private File cameraFile(int request) {
+        return new File(getCacheDir(), request == LABEL_CAMERA ? "capture/label.jpg" : "capture/part.jpg");
+    }
 
-    private void capture() {
+    private void capture(int request) {
         try {
-            File target = cameraFile();
+            File target = cameraFile(request);
             if (!target.getParentFile().isDirectory() && !target.getParentFile().mkdirs()) {
                 throw new IOException();
             }
@@ -151,7 +155,7 @@ public class MainActivity extends Activity {
             camera.putExtra(MediaStore.EXTRA_OUTPUT, output);
             camera.setClipData(ClipData.newRawUri("photo", output));
             camera.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivityForResult(camera, CAMERA);
+            startActivityForResult(camera, request);
         } catch (IOException | RuntimeException e) {
             status.setText("无法打开相机，请从相册选图。");
         }
@@ -159,13 +163,63 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
-        if (request == CAMERA) {
-            if (code == RESULT_OK) loadPhoto(Uri.fromFile(cameraFile()));
-            else cameraFile().delete();
-        } else if (request == GALLERY && code == RESULT_OK && data != null && data.getData() != null) {
-            if ("content".equals(data.getData().getScheme())) loadPhoto(data.getData());
-            else status.setText("请从系统相册选择图片。");
-        }
+        boolean label = request == LABEL_CAMERA || request == LABEL_GALLERY;
+        Uri uri;
+        if (request == CAMERA || request == LABEL_CAMERA) {
+            if (code != RESULT_OK || (label && labels == null)) {
+                cameraFile(request).delete();
+                return;
+            }
+            uri = Uri.fromFile(cameraFile(request));
+        } else if (request == GALLERY || request == LABEL_GALLERY) {
+            if (code != RESULT_OK || data == null) return;
+            uri = data.getData();
+            if (uri == null || !"content".equals(uri.getScheme())) {
+                status.setText("请从系统相册选择图片。");
+                return;
+            }
+        } else return;
+        if (label) readLabel(uri);
+        else loadPhoto(uri);
+    }
+
+    private Bitmap decodePhoto(Uri uri) throws IOException {
+        ImageDecoder.Source source = uri == null
+                ? ImageDecoder.createSource(getAssets(), "query.png")
+                : ImageDecoder.createSource(getContentResolver(), uri);
+        return ImageDecoder.decodeBitmap(source, (decoder, info, ignored) -> {
+            int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+            float scale = Math.min(1f, 1600f / Math.max(w, h));
+            decoder.setTargetSize(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)));
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+        });
+    }
+
+    private void readLabel(Uri uri) {
+        // Keep the original assembly bitmap and point. A later query owns a different panel.
+        LabelCheck target = labels;
+        if (target == null) return;
+        target.reading();
+        worker.execute(() -> {
+            try {
+                Bitmap label;
+                try {
+                    label = decodePhoto(uri);
+                } finally {
+                    if ("file".equals(uri.getScheme())) cameraFile(LABEL_CAMERA).delete();
+                }
+                Set<String> matches = target.scan(label);
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && labels == target) target.report(matches);
+                });
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (IOException | ExecutionException | TimeoutException | RuntimeException e) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && labels == target) target.failed();
+                });
+            }
+        });
     }
 
     private void loadPhoto(Uri uri) {
@@ -179,16 +233,8 @@ public class MainActivity extends Activity {
         refresh();
         worker.execute(() -> {
             try {
-                ImageDecoder.Source source = uri == null
-                        ? ImageDecoder.createSource(getAssets(), "query.png")
-                        : ImageDecoder.createSource(getContentResolver(), uri);
                 // Display and upload exactly the same orientation-corrected, bounded bitmap.
-                Bitmap bitmap = ImageDecoder.decodeBitmap(source, (decoder, info, ignored) -> {
-                    int w = info.getSize().getWidth(), h = info.getSize().getHeight();
-                    float scale = Math.min(1f, 1600f / Math.max(w, h));
-                    decoder.setTargetSize(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)));
-                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                });
+                Bitmap bitmap = decodePhoto(uri);
                 runOnUiThread(() -> {
                     if (isDestroyed() || version != imageVersion) return;
                     photo.setPhoto(bitmap);
@@ -205,7 +251,7 @@ public class MainActivity extends Activity {
                     refresh();
                 });
             } finally {
-                if (Uri.fromFile(cameraFile()).equals(uri)) cameraFile().delete();
+                if (Uri.fromFile(cameraFile(CAMERA)).equals(uri)) cameraFile(CAMERA).delete();
             }
         });
     }
@@ -219,6 +265,7 @@ public class MainActivity extends Activity {
 
     private void invalidateResults() {
         generation++;
+        labels = null;
         pending = false;
         results.removeAllViews();
         refresh();
@@ -280,7 +327,9 @@ public class MainActivity extends Activity {
 
     private void showPartChoices(JSONArray choices) throws JSONException {
         results.removeAllViews();
-        status.setText("外形相似，照片无法确定尺寸。请核对包装编号或用直尺量好后再选。");
+        status.setText("外形相似，请核对厂家编号或量好尺寸再选。标签照片仅在手机上识别。");
+        labels = new LabelCheck(this, results, session.parts,
+                () -> capture(LABEL_CAMERA), () -> pick(LABEL_GALLERY));
         for (int i = 0; i < choices.length(); i++) {
             JSONObject choice = choices.getJSONObject(i);
             JSONObject part = choice.getJSONObject("part");
@@ -288,6 +337,7 @@ public class MainActivity extends Activity {
             View row = getLayoutInflater().inflate(R.layout.part_choice, results, false);
             String title = part.getString("name") + "  ·  " + part.getString("specification");
             String code = "厂家编号 " + part.getString("manufacturer_code");
+            labels.addRow(part.getString("manufacturer_code"), row);
             ((TextView) row.findViewById(R.id.part_size)).setText(title);
             ((TextView) row.findViewById(R.id.part_code)).setText(code);
             Button choose = row.findViewById(R.id.choose);
@@ -297,6 +347,7 @@ public class MainActivity extends Activity {
                 choose.setEnabled(false);
             } else {
                 choose.setOnClickListener(v -> {
+                    labels = null;
                     results.removeAllViews();
                     status.setText("已选 " + title + "，请核对下方操作。");
                     try {
@@ -322,6 +373,7 @@ public class MainActivity extends Activity {
     }
 
     private void invalidResults() {
+        labels = null;
         results.removeAllViews();
         status.setText("返回的片段信息不完整，请重新连接。");
     }

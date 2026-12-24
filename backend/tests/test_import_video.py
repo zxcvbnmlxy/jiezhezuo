@@ -9,6 +9,7 @@ from backend.build_visual_index import ReferenceManifest
 from backend.dinov2 import FEATURE_SIZE, VisualIndex, load_dinov2_retriever, rank_for_progress
 from backend.evaluate_visual import evaluate
 from backend.import_video import COLUMNS, ImportSpec, import_video, read_marks
+from backend.run_demo import variant_demo
 from backend.tutorial import load_tutorial_source
 from backend.video_frames import extract_frame, normalize_video
 
@@ -32,6 +33,27 @@ class ImportTests(unittest.TestCase):
 
     def run_import(self):
         return import_video(DEMO / "sample.mp4", self.table, self.root, self.spec)
+
+    def test_variant_demo_reuses_only_unchanged_video_and_catalog(self):
+        demo = self.root / "demo"
+        demo.mkdir()
+        video = demo / "sample.mp4"
+        table = demo / "variant-steps.csv"
+        video.write_bytes(b"sample")
+        table.write_bytes(b"catalog")
+
+        def publish(_, __, output, spec):
+            (output / spec.tutorial_id / spec.video_version).mkdir(parents=True)
+
+        with patch("backend.import_video.import_video", side_effect=publish) as build:
+            original = variant_demo(self.root)
+            self.assertEqual(variant_demo(self.root), original)
+            build.assert_called_once()
+            table.write_bytes(b"updated catalog")
+            changed = variant_demo(self.root)
+            video.write_bytes(b"updated sample")
+            self.assertEqual(len({original, changed, variant_demo(self.root)}), 3)
+            self.assertTrue(original.is_dir())
 
     def test_boundaries_include_start_and_exclude_end(self):
         self.write("轴,插入,501,600,501,0,1\n壳,合盖,5900,6000,5999,1,0")
